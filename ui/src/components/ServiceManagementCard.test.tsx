@@ -172,4 +172,88 @@ describe('ServiceManagementCard', () => {
     expect(retryButton).toBeTruthy();
     expect(retryButton?.hasAttribute('disabled')).toBe(false);
   });
+
+  it('keeps showing Ready during a background recheck', async () => {
+    await act(async () => {
+      root.render(
+        <ThemeProvider theme={theme}>
+          <ServiceManagementCard
+            status={status}
+            loading={false}
+            dmrStatus={readyDMRStatus}
+            dmrInitializing
+            dmrGateMode="hard"
+            dmrHoldOpen={false}
+            mcpToolkitStatus={readyMcpStatus}
+            onStart={vi.fn()}
+            onStop={vi.fn()}
+            onRestart={vi.fn()}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('Integrations look healthy');
+    expect(container.textContent).not.toContain('Setting Up');
+  });
+
+  it('reports a sign-in failure instead of Setting Up during a recheck', async () => {
+    await act(async () => {
+      root.render(
+        <ThemeProvider theme={theme}>
+          <ServiceManagementCard
+            status={status}
+            loading={false}
+            dmrStatus={{
+              ...readyDMRStatus,
+              integrationConfigured: false,
+              details: { signInFailed: true },
+            }}
+            dmrInitializing
+            dmrGateMode="hard"
+            dmrHoldOpen={false}
+            mcpToolkitStatus={readyMcpStatus}
+            onStart={vi.fn()}
+            onStop={vi.fn()}
+            onRestart={vi.fn()}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('Needs Attention');
+    expect(container.textContent).toContain('Could not sign in to Open WebUI');
+    expect(container.textContent).toContain('Docker Model Runner itself is reachable');
+    expect(container.textContent).not.toContain('Setting Up');
+  });
+
+  it('does not claim Docker Model Runner is down when Open WebUI was unreachable', async () => {
+    await act(async () => {
+      root.render(
+        <ThemeProvider theme={theme}>
+          <ServiceManagementCard
+            status={status}
+            loading={false}
+            dmrStatus={{
+              ...readyDMRStatus,
+              dockerModelRunnerConnected: false,
+              integrationConfigured: false,
+              details: { webUIUnreachable: true },
+            }}
+            dmrInitializing
+            dmrGateMode="hard"
+            dmrHoldOpen={false}
+            mcpToolkitStatus={readyMcpStatus}
+            onStart={vi.fn()}
+            onStop={vi.fn()}
+            onRestart={vi.fn()}
+          />
+        </ThemeProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('Unknown');
+    expect(container.textContent).toContain('could not reach Open WebUI');
+    expect(container.textContent).not.toContain('Not connected to Docker Model Runner');
+  });
 });

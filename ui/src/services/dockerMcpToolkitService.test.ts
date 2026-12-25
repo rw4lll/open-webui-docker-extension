@@ -155,6 +155,8 @@ describe('DockerMcpToolkitService', () => {
         '-d',
         '--name',
         'openwebui-extension-mcp-gateway',
+        '-e',
+        expect.stringMatching(/^MCP_GATEWAY_AUTH_TOKEN=[0-9a-f]{64}$/),
         '-v',
         '/var/run/docker.sock:/var/run/docker.sock',
         'docker/mcp-gateway:v2',
@@ -164,6 +166,19 @@ describe('DockerMcpToolkitService', () => {
         'docker',
       ]),
     );
+  });
+
+  it('reads the token from the running gateway container', async () => {
+    listContainersMock.mockResolvedValue([{ Id: 'gateway-id', Image: 'i', State: 'running' }]);
+    const service = new DockerMcpToolkitService({ dockerClientProvider: () => client });
+
+    execMock.mockResolvedValueOnce({
+      stdout: JSON.stringify([{ Config: { Env: ['A=b', 'MCP_GATEWAY_AUTH_TOKEN=abc'] } }]),
+    });
+    await expect(service.getGatewayAuth()).resolves.toEqual({ managed: true, token: 'abc' });
+
+    execMock.mockResolvedValueOnce({ stdout: JSON.stringify([{ Config: { Env: ['A=b'] } }]) });
+    await expect(service.getGatewayAuth()).resolves.toEqual({ managed: true, token: undefined });
   });
 
   it('starts an existing managed gateway container', async () => {

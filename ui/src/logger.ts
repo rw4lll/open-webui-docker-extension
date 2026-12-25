@@ -1,16 +1,26 @@
-// Simple logging utility for Open WebUI Docker Extension
-// Vite automatically strips console.log() and console.info() in production builds
+import { recordLog } from './services/logBuffer';
+
+// Production builds may strip console.log()/console.info(), so every entry is also kept in
+// memory (with credentials removed) and included in the diagnostics report.
 
 export const log = {
-  // Debug logs - automatically stripped in production
-  debug: (...args: unknown[]) => console.log('[DEBUG]', ...args),
+  debug: (...args: unknown[]) => {
+    recordLog('DEBUG', args);
+    console.log('[DEBUG]', ...args);
+  },
 
-  // Info logs - kept in production for important operational messages
-  info: (...args: unknown[]) => console.info('[INFO]', ...args),
+  info: (...args: unknown[]) => {
+    recordLog('INFO', args);
+    console.info('[INFO]', ...args);
+  },
 
-  // Warning logs - kept in production for debugging
-  warn: (...args: unknown[]) => console.warn('[WARN]', ...args),
+  warn: (...args: unknown[]) => {
+    recordLog('WARN', args);
+    console.warn('[WARN]', ...args);
+  },
 
-  // Error logs - kept in production for debugging
-  error: (...args: unknown[]) => console.error('[ERROR]', ...args),
+  error: (...args: unknown[]) => {
+    recordLog('ERROR', args);
+    console.error('[ERROR]', ...args);
+  },
 };

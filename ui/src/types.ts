@@ -89,6 +89,10 @@ export interface ServiceStatusDetails {
   prefixIdSupported?: boolean;
   prefixIdValue?: string;
   prefixIdMatchedIndexes?: number[];
+  /** The extension could not obtain an Open WebUI token, so other fields may be unknown. */
+  signInFailed?: boolean;
+  /** Open WebUI did not answer, so nothing after that was checked. */
+  webUIUnreachable?: boolean;
 }
 
 export interface ServiceStatus {

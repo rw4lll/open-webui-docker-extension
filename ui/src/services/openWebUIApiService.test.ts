@@ -57,7 +57,13 @@ describe('OpenWebUIApiService auth', () => {
       undefined,
       { authTokenStore: tokenStore },
     );
+    const exec = vi
+      .spyOn((svc as any).http, 'execInContainer')
+      .mockResolvedValue(
+        JSON.stringify({ token: 'tkn123', exp: Math.floor(Date.now() / 1000) + 3600 }),
+      );
     await svc.ensureAuthToken();
+    expect(exec.mock.calls[0][0]).toContain('http://localhost:8080/api/v1/auths/signin');
     const stored = tokenStore.getToken();
     expect(stored).toBe('tkn123');
   });
@@ -84,6 +90,10 @@ describe('OpenWebUIApiService httpRequest 401 handling', () => {
       { authTokenStore: tokenStore },
     );
     svc.setAuthToken('stale-token');
+    // sign-in runs inside the container -> returns refreshed token
+    vi.spyOn((svc as any).http, 'execInContainer').mockResolvedValue(
+      JSON.stringify({ token: 'refreshed-token', exp: Math.floor(Date.now() / 1000) + 3600 }),
+    );
 
     const fetchMock = vi
       .fn()
@@ -93,14 +103,6 @@ describe('OpenWebUIApiService httpRequest 401 handling', () => {
         status: 401,
         statusText: 'Unauthorized',
         text: async () => '',
-      })
-      // sign-in call -> returns refreshed token
-      .mockResolvedValueOnce({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        text: async () =>
-          JSON.stringify({ token: 'refreshed-token', exp: Math.floor(Date.now() / 1000) + 3600 }),
       })
       // retry call -> success (after token refresh)
       .mockResolvedValueOnce({

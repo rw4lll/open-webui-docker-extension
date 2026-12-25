@@ -6,6 +6,7 @@ import {
   DOCKER_MCP_TOOLKIT_GATEWAY_HEALTH_PATH,
   DOCKER_MCP_TOOLKIT_GATEWAY_HOST,
   DOCKER_MCP_TOOLKIT_GATEWAY_PATH,
+  DOCKER_MCP_TOOLKIT_GATEWAY_TOKEN_ENV,
   DOCKER_MCP_TOOLKIT_GATEWAY_PORT,
   DOCKER_MCP_TOOLKIT_PROFILE_ID,
 } from '../constants';
@@ -57,6 +58,18 @@ export interface DockerMcpGatewayRuntimeStatus {
   diagnostics?: string;
 }
 
+export interface DockerMcpGatewayAuth {
+  /** True when this extension created the gateway container. */
+  managed: boolean;
+  token?: string;
+}
+
+function generateGatewayToken(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
+}
+
 export class DockerMcpToolkitService {
   private readonly dockerClientProvider: () => DockerDesktopClient;
   private readonly profileId: string;
@@ -89,6 +102,23 @@ export class DockerMcpToolkitService {
         diagnostics,
       });
     }
+  }
+
+  /**
+   * Reads the token from the container itself, so it always matches the gateway that is running,
+   * even when another copy of this extension created it.
+   */
+  async getGatewayAuth(): Promise<DockerMcpGatewayAuth> {
+    const container = await this.findGatewayContainer();
+    if (!container) {
+      return { managed: false };
+    }
+
+    const output = await this.dockerClientProvider().docker.cli.exec('inspect', [container.id]);
+    const [details] = JSON.parse(output.stdout) as Array<{ Config?: { Env?: string[] } }>;
+    const prefix = `${DOCKER_MCP_TOOLKIT_GATEWAY_TOKEN_ENV}=`;
+    const entry = details?.Config?.Env?.find((value) => value.startsWith(prefix));
+    return { managed: true, token: entry?.slice(prefix.length) || undefined };
   }
 
   async ensureGatewayContainerRunning(
@@ -423,6 +453,9 @@ export class DockerMcpToolkitService {
       '-p',
       `${port}:${port}`,
       ...labelArgs,
+      // Since June 2026 the gateway rejects clients without a token.
+      '-e',
+      `${DOCKER_MCP_TOOLKIT_GATEWAY_TOKEN_ENV}=${generateGatewayToken()}`,
       '-v',
       '/var/run/docker.sock:/var/run/docker.sock',
       DOCKER_MCP_TOOLKIT_GATEWAY_CONTAINER_IMAGE,

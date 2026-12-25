@@ -56,7 +56,15 @@ export class OpenAIEnvProvisioner implements DMRProvisioner {
         timeoutMs: 15 * 60 * 1000,
       });
       if (!status.containerRunning) {
-        log.warn('Open WebUI did not become ready within the timeout window');
+        if (this.options.http.signInFailed && (await this.options.http.isContainerHealthy())) {
+          log.warn('Open WebUI is running but the extension could not sign in');
+          status.containerRunning = true;
+          status.details = { ...status.details, signInFailed: true };
+          status.dockerModelRunnerConnected = await this.testConnectivity();
+        } else {
+          log.warn('Open WebUI did not become ready within the timeout window');
+          status.details = { ...status.details, webUIUnreachable: true };
+        }
         return status;
       }
 
@@ -103,6 +111,8 @@ export class OpenAIEnvProvisioner implements DMRProvisioner {
     try {
       status.containerRunning = await this.options.http.isContainerHealthy();
       if (!status.containerRunning) {
+        log.warn('Open WebUI health check failed; skipping the remaining checks');
+        status.details = { ...status.details, webUIUnreachable: true };
         this.setCachedVerifyStatus(status);
         return status;
       }
@@ -122,6 +132,9 @@ export class OpenAIEnvProvisioner implements DMRProvisioner {
         prefixIdValue: OPENAI_PROVIDER_DEFAULTS.prefixId,
         prefixIdMatchedIndexes: prefixStatus.matchedIndexes,
       };
+      if (this.options.http.signInFailed) {
+        status.details.signInFailed = true;
+      }
       status.dockerModelRunnerConnected = await this.testConnectivity();
     } catch (error) {
       log.warn('Failed to fetch OpenAI-compatible provisioner status:', error);
