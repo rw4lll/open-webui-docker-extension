@@ -43,6 +43,7 @@ describe('OpenWebUIMcpToolkitProvisioner', () => {
     clearCache: ReturnType<typeof vi.fn>;
     removeManagedGatewayContainer: ReturnType<typeof vi.fn>;
     ensureGatewayContainerRunning: ReturnType<typeof vi.fn>;
+    getGatewayAuth: ReturnType<typeof vi.fn>;
   };
   let requestCalls: HttpRequestLike[];
 
@@ -87,6 +88,7 @@ describe('OpenWebUIMcpToolkitProvisioner', () => {
       clearCache: vi.fn(),
       removeManagedGatewayContainer: vi.fn(async () => undefined),
       ensureGatewayContainerRunning: vi.fn(async () => ({ launched: false, running: true })),
+      getGatewayAuth: vi.fn(async () => ({ managed: false })),
     };
   });
 
@@ -134,6 +136,40 @@ describe('OpenWebUIMcpToolkitProvisioner', () => {
       (call) => call.url.endsWith('/configs/tool_servers') && (call.method ?? 'GET') === 'POST',
     );
     expect(persistCalls).toHaveLength(1);
+  });
+
+  it('replaces a gateway without a token and registers the new token', async () => {
+    let token: string | undefined;
+    toolkitServiceMock.getGatewayAuth = vi.fn(async () => ({ managed: true, token }));
+    toolkitServiceMock.ensureGatewayContainerRunning = vi.fn(async () => {
+      token = 'gateway-token';
+      return { launched: true, running: true };
+    });
+    const provisioner = new OpenWebUIMcpToolkitProvisioner({
+      http: httpMock as OpenWebUIHttpClient,
+      config: baseConfig,
+      toolkitService: toolkitServiceMock as any,
+    });
+
+    const status = await provisioner.setupIntegration();
+
+    expect(toolkitServiceMock.ensureGatewayContainerRunning).toHaveBeenCalledWith({
+      forceRestart: true,
+    });
+    expect(status.integrationConfigured).toBe(true);
+    expect(toolServers[0]).toMatchObject({ auth_type: 'bearer', key: 'gateway-token' });
+    const verifyCall = requestCalls.find((call) => call.url.endsWith('/verify'));
+    expect(JSON.parse(verifyCall?.body ?? '{}')).toMatchObject({
+      auth_type: 'bearer',
+      key: 'gateway-token',
+    });
+
+    // A gateway recreated elsewhere has a new token, so the saved one no longer matches.
+    token = 'rotated-token';
+    expect((await provisioner.verifyIntegration()).integrationConfigured).toBe(false);
+    expect((await provisioner.setupIntegration()).integrationConfigured).toBe(true);
+    expect(toolServers).toHaveLength(1);
+    expect(toolServers[0]?.key).toBe('rotated-token');
   });
 
   it('removes managed MCP tool server when feature is disabled', async () => {

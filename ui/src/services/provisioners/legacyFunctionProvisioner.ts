@@ -58,7 +58,14 @@ export class LegacyFunctionProvisioner implements LegacyFunctionProvisionerContr
         timeoutMs: 15 * 60 * 1000,
       });
       if (!status.containerRunning) {
-        log.warn('Open WebUI did not become ready within the timeout window');
+        if (this.options.http.signInFailed && (await this.options.http.isContainerHealthy())) {
+          log.warn('Open WebUI is running but the extension could not sign in');
+          status.containerRunning = true;
+          status.details.signInFailed = true;
+          status.dockerModelRunnerConnected = await this.testConnectivity();
+        } else {
+          log.warn('Open WebUI did not become ready within the timeout window');
+        }
         return this.withIntegrationConfigured(status);
       }
 

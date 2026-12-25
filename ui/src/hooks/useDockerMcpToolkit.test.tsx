@@ -104,6 +104,43 @@ describe('useDockerMcpToolkit', () => {
     vi.clearAllMocks();
   });
 
+  it('keeps showing why setup failed after later routine checks', async () => {
+    mockService.verifyDockerMcpToolkitIntegration.mockImplementation(async () =>
+      mcpStatus({
+        enabled: true,
+        integrationConfigured: false,
+        openWebUIToolServerConfigured: false,
+        message: 'generic',
+      }),
+    );
+    mockService.setupDockerMcpToolkitIntegration.mockResolvedValue(
+      mcpStatus({ enabled: true, integrationConfigured: false, message: 'specific reason' }),
+    );
+
+    let latestHook: UseDockerMcpToolkitResult | null = null;
+    await act(async () => {
+      root.render(
+        <HookHarness
+          config={enabledConfig}
+          status={runningStatus(enabledConfig)}
+          service={mockService as unknown as OpenWebUIApiService}
+          onHookUpdate={(value) => {
+            latestHook = value;
+          }}
+        />,
+      );
+    });
+    await act(async () => {
+      await latestHook?.ensureIntegration();
+    });
+
+    expect(mockService.setupDockerMcpToolkitIntegration).toHaveBeenCalledTimes(1);
+    expect(mockService.verifyDockerMcpToolkitIntegration.mock.calls.length).toBeGreaterThan(1);
+    expect((latestHook as UseDockerMcpToolkitResult | null)?.mcpStatus?.message).toBe(
+      'specific reason',
+    );
+  });
+
   it('runs setup to deprovision when disabled verify reports lingering managed entry', async () => {
     const disabledStillProvisioned = mcpStatus({
       enabled: false,

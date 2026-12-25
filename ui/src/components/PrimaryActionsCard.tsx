@@ -74,7 +74,9 @@ export function PrimaryActionsCard({
     isRunning &&
     !dmrReady &&
     !dmrSetupBlocking &&
-    (dmrGateMode === 'soft' || Boolean(dmrInitializing));
+    Boolean(dmrInitializing && (!dmrStatus || dmrGateMode === 'soft'));
+  const dmrSignInFailed = Boolean(dmrStatus?.details?.signInFailed);
+  const webUIUnreachable = Boolean(dmrStatus?.details?.webUIUnreachable);
   const dmrFailed = isRunning && !dmrReady && !dmrSetupBlocking && !dmrSetupBackground;
 
   const title = isRunning
@@ -84,7 +86,11 @@ export function PrimaryActionsCard({
         ? 'Finishing Docker Model Runner setup'
         : dmrSetupBackground
           ? 'Open WebUI is available (DMR finalizing in background)'
-          : 'Open WebUI is ready (DMR needs attention)'
+          : webUIUnreachable
+            ? 'Open WebUI is running (status unknown)'
+            : dmrSignInFailed
+              ? 'Open WebUI is ready (extension sign-in failed)'
+              : 'Open WebUI is ready (DMR needs attention)'
     : needsSetup
       ? 'Set up Open WebUI'
       : 'Start Open WebUI';
@@ -96,7 +102,11 @@ export function PrimaryActionsCard({
         ? 'Docker Model Runner integration is finalizing. Access will be enabled once setup completes (up to one minute).'
         : dmrSetupBackground
           ? 'Docker Model Runner integration is finalizing in the background. You can open Open WebUI now; Docker Model Runner models may take a few seconds to appear.'
-          : 'Docker Model Runner integration did not finish successfully. You can still open Open WebUI, but integration features may be unavailable.'
+          : webUIUnreachable
+            ? 'The extension could not reach Open WebUI to check the integration. Open WebUI and your models may still work.'
+            : dmrSignInFailed
+              ? 'The extension could not sign in to Open WebUI, so it cannot confirm the Docker Model Runner integration. You can still open Open WebUI, and your models may already work.'
+              : 'Docker Model Runner integration did not finish successfully. You can still open Open WebUI, but integration features may be unavailable.'
     : needsSetup
       ? 'Click the button to download the image and create the Open WebUI container with the current configuration.'
       : 'Start the container to make Open WebUI available with the latest saved configuration.';

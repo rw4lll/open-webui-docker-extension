@@ -31,6 +31,7 @@ export const DOCKER_MCP_TOOLKIT_GATEWAY_CONTAINER_LABELS = {
   'com.docker.extension.openwebui.role': 'mcp-gateway',
 } as const;
 export const DOCKER_MCP_TOOLKIT_GATEWAY_DEFAULT_SERVER = 'docker';
+export const DOCKER_MCP_TOOLKIT_GATEWAY_TOKEN_ENV = 'MCP_GATEWAY_AUTH_TOKEN';
 export const DOCKER_MCP_TOOLKIT_GATEWAY_HOST = 'host.docker.internal';
 export const DOCKER_MCP_TOOLKIT_GATEWAY_PORT = 8812;
 export const DOCKER_MCP_TOOLKIT_GATEWAY_PATH = '/mcp';

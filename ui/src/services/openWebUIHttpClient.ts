@@ -5,6 +5,18 @@ import { retryWithBackoff, buildBackoffDelays } from '../utils/retry';
 import { getDDClient, type DockerDesktopClient } from './dockerDesktopClient';
 import type { AuthTokenStore } from './authTokenStore';
 
+const EXEC_DEFAULT_TIMEOUT_MS = 60_000;
+const EXEC_TIMEOUT_GRACE_MS = 5_000;
+const MAX_SIGNIN_FAILURES_WHEN_HEALTHY = 3;
+/**
+ * Docker Desktop runs CLI arguments through a shell, which strips the quotes from raw JSON
+ * (Open WebUI then answers 422). Try the shell-quoted form first, then the literal form in
+ * case a Docker Desktop version passes arguments through unchanged.
+ */
+const SIGNIN_JSON = '{"email":"","password":""}';
+export const SIGNIN_BODIES = [`"${SIGNIN_JSON.replace(/"/g, '\\"')}"`, SIGNIN_JSON];
+const CONTAINER_SIGNIN_URL = 'http://localhost:8080/api/v1/auths/signin';
+
 export interface HttpRequestOptions {
   url: string;
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH';
@@ -49,6 +61,8 @@ export class OpenWebUIHttpClient {
   private readonly retryDelays: number[];
   private authToken?: string;
   private authTokenLoaded = false;
+  private lastSignInFailed = false;
+  private pendingSignIn?: Promise<boolean>;
 
   constructor(private readonly options: OpenWebUIHttpClientOptions) {
     this.config = options.config;
@@ -72,7 +86,44 @@ export class OpenWebUIHttpClient {
     this.authTokenLoaded = true;
   }
 
+  /** True when the most recent attempt to obtain an auth token failed. */
+  get signInFailed(): boolean {
+    return this.lastSignInFailed;
+  }
+
   async ensureAuthToken(): Promise<boolean> {
+    // Status checks run in parallel; let them share one sign-in.
+    this.pendingSignIn ??= this.obtainAuthToken().finally(() => {
+      this.pendingSignIn = undefined;
+    });
+    const ok = await this.pendingSignIn;
+    this.lastSignInFailed = !ok;
+    return ok;
+  }
+
+  private async signInFromContainer(): Promise<string> {
+    let lastError: unknown;
+    for (const data of SIGNIN_BODIES) {
+      try {
+        return await this.containerCurl({
+          url: CONTAINER_SIGNIN_URL,
+          method: 'POST',
+          // No space after the colon: the shell would split the argument there.
+          headers: { 'Content-Type': 'application/json' },
+          data,
+          includeFailFlag: true,
+          connectTimeoutSeconds: 5,
+          maxTimeSeconds: 10,
+          maxRetries: 1,
+        });
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+
+  private async obtainAuthToken(): Promise<boolean> {
     if (!this.authTokenLoaded) {
       const stored = this.options.authTokenStore.getToken();
       if (stored) {
@@ -86,18 +137,9 @@ export class OpenWebUIHttpClient {
     }
 
     try {
-      const url = this.buildSigninUrl();
-      const payload = JSON.stringify({ email: '', password: '' });
-      const responseText = await this.request({
-        url,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: payload,
-        timeoutMs: 10000,
-        maxRetries: 2,
-        includeAuth: false,
-      });
-
+      // Open WebUI 0.14.2+ rejects cross-origin browser sign-ins and never returns a
+      // token to browsers, so sign in from inside the container instead.
+      const responseText = await this.signInFromContainer();
       const json = JSON.parse(responseText) as { token?: string; exp?: number };
       const token = typeof json?.token === 'string' ? json.token : undefined;
       if (token) {
@@ -213,14 +255,32 @@ export class OpenWebUIHttpClient {
     );
   }
 
-  async execInContainer(args: string[], maxRetries?: number): Promise<string> {
+  async execInContainer(
+    args: string[],
+    maxRetries?: number,
+    timeoutMs: number = EXEC_DEFAULT_TIMEOUT_MS,
+  ): Promise<string> {
     const client = this.getDockerClient();
     const attempts = Math.max(1, maxRetries ?? this.retryDelays.length);
 
     return retryWithBackoff(
       async () => {
-        const result = await client.docker.cli.exec('exec', [this.options.containerName, ...args]);
-        return result.stdout || '';
+        // docker exec has no timeout of its own; without one a hang blocks status checks forever.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const result = await Promise.race([
+            client.docker.cli.exec('exec', [this.options.containerName, ...args]),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error(`docker exec timed out after ${timeoutMs}ms`)),
+                timeoutMs,
+              );
+            }),
+          ]);
+          return result.stdout || '';
+        } finally {
+          clearTimeout(timer);
+        }
       },
       {
         maxAttempts: attempts,
@@ -257,7 +317,7 @@ export class OpenWebUIHttpClient {
     if (method && method.toUpperCase() !== 'GET') args.push('-X', method.toUpperCase());
 
     for (const [key, value] of Object.entries(headers)) {
-      args.push('-H', `${key}: ${value}`);
+      args.push('-H', `${key}:${value}`);
     }
 
     if (typeof data === 'string') {
@@ -266,7 +326,11 @@ export class OpenWebUIHttpClient {
 
     args.push(url);
     const attempts = Math.max(1, maxRetries ?? this.retryDelays.length);
-    return this.execInContainer(args, attempts);
+    const timeoutMs =
+      typeof maxTimeSeconds === 'number'
+        ? maxTimeSeconds * 1000 + EXEC_TIMEOUT_GRACE_MS
+        : EXEC_DEFAULT_TIMEOUT_MS;
+    return this.execInContainer(args, attempts, timeoutMs);
   }
 
   async isContainerHealthy(): Promise<boolean> {
@@ -332,17 +396,27 @@ export class OpenWebUIHttpClient {
       maxCumulativeDelayMs: timeoutMs,
     });
     const maxAttempts = Math.max(1, delays.length + 1);
+    let healthyFailures = 0;
 
     try {
-      await retryWithBackoff(
+      return await retryWithBackoff(
         async () => {
           if (Date.now() - start >= timeoutMs) {
             throw new Error('Timed out waiting for Open WebUI readiness');
           }
           const apiReady = await this.ensureAuthToken();
           if (!apiReady) {
+            // Sign-in failing while the server is healthy is an auth problem, not a slow start.
+            if (await this.isContainerHealthy()) {
+              healthyFailures += 1;
+              if (healthyFailures >= MAX_SIGNIN_FAILURES_WHEN_HEALTHY) {
+                log.warn('Open WebUI is healthy but sign-in keeps failing; giving up');
+                return false;
+              }
+            }
             throw new Error('Open WebUI API not ready yet');
           }
+          return true;
         },
         {
           maxAttempts,
@@ -351,7 +425,6 @@ export class OpenWebUIHttpClient {
             lastError instanceof Error ? lastError : new Error(String(lastError)),
         },
       );
-      return true;
     } catch {
       return false;
     }
@@ -379,10 +452,6 @@ export class OpenWebUIHttpClient {
 
   private buildApiBaseUrl(port: string): string {
     return `http://localhost:${port}/api/v1`;
-  }
-
-  private buildSigninUrl(): string {
-    return `http://localhost:${this.config.port}/api/v1/auths/signin`;
   }
 
   private hasAuthorizationHeader(headers: Record<string, string>): boolean {

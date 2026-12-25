@@ -81,6 +81,7 @@ export function useDockerMcpToolkit({
   const prevReadyRef = useRef<boolean | undefined>(undefined);
   const inFlightRef = useRef<Promise<DockerMcpToolkitStatus | null> | null>(null);
   const setupAttemptedAtRef = useRef(0);
+  const setupFailureRef = useRef<DockerMcpToolkitStatus | null>(null);
   const mountedRef = useRef(true);
   const runIdRef = useRef(0);
 
@@ -111,6 +112,7 @@ export function useDockerMcpToolkit({
     prevConfigSignatureRef.current = configSignature;
     runIdRef.current += 1;
     setupAttemptedAtRef.current = 0;
+    setupFailureRef.current = null;
     clearCachedStatus();
     service?.clearDockerMcpToolkitCache();
   }, [clearCachedStatus, configSignature, service]);
@@ -206,6 +208,17 @@ export function useDockerMcpToolkit({
             if (!isRunCurrent()) {
               return mcpStatusRef.current;
             }
+            // A routine check only knows that something is missing; keep showing why setup failed.
+            const failure = setupFailureRef.current;
+            if (isDockerMcpToolkitReady(verified)) {
+              setupFailureRef.current = null;
+            } else if (failure && verified.enabled && verified.containerRunning) {
+              verified = {
+                ...verified,
+                message: failure.message,
+                details: { ...verified.details, ...failure.details },
+              };
+            }
             commitStatus(verified, { source: 'verify', runId });
           } catch (error) {
             log.warn('Failed to verify Docker MCP Toolkit integration:', error);
@@ -235,6 +248,7 @@ export function useDockerMcpToolkit({
             if (!isRunCurrent()) {
               return mcpStatusRef.current;
             }
+            setupFailureRef.current = isDockerMcpToolkitReady(setupResult) ? null : setupResult;
             commitStatus(setupResult, { source: 'setup', runId });
             return setupResult;
           } catch (error) {

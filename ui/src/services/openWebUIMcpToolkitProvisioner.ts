@@ -94,9 +94,7 @@ export class OpenWebUIMcpToolkitProvisioner {
 
       const toolServers = await this.fetchToolServerConnections();
       const managedConnection = this.findManagedConnection(toolServers, probe.gatewayUrl);
-      status.openWebUIToolServerConfigured = managedConnection
-        ? this.matchesManagedConnection(managedConnection, probe.gatewayUrl)
-        : false;
+      status.openWebUIToolServerConfigured = Boolean(managedConnection);
 
       if (!status.enabled) {
         await this.toolkitService.removeManagedGatewayContainer();
@@ -117,6 +115,10 @@ export class OpenWebUIMcpToolkitProvisioner {
         probe.gatewayHealthUrl,
         probe.gatewayUrl,
       );
+      const { token } = await this.toolkitService.getGatewayAuth();
+      status.openWebUIToolServerConfigured = managedConnection
+        ? this.matchesManagedConnection(managedConnection, probe.gatewayUrl, token)
+        : false;
       status.integrationConfigured = status.gatewayReachable && status.openWebUIToolServerConfigured;
       status.message = status.integrationConfigured
         ? 'Docker MCP Toolkit integration is configured.'
@@ -142,7 +144,9 @@ export class OpenWebUIMcpToolkitProvisioner {
         timeoutMs: 15 * 60 * 1000,
       });
       if (!status.containerRunning) {
-        status.message = 'Open WebUI did not become ready in time.';
+        status.message = this.http.signInFailed
+          ? 'Could not sign in to Open WebUI.'
+          : 'Open WebUI did not become ready in time.';
         return status;
       }
 
@@ -177,6 +181,16 @@ export class OpenWebUIMcpToolkitProvisioner {
         probe.gatewayHealthUrl,
         probe.gatewayUrl,
       );
+      let auth = await this.toolkitService.getGatewayAuth();
+      if (auth.managed && !auth.token) {
+        log.info('Recreating the Docker MCP gateway container with an access token');
+        await this.toolkitService.ensureGatewayContainerRunning({ forceRestart: true });
+        status.gatewayReachable = await this.checkGatewayReachable(
+          probe.gatewayHealthUrl,
+          probe.gatewayUrl,
+        );
+        auth = await this.toolkitService.getGatewayAuth();
+      }
       if (!status.gatewayReachable) {
         log.warn(
           'Docker MCP Toolkit gateway health probe failed, continuing with Open WebUI verify',
@@ -188,7 +202,7 @@ export class OpenWebUIMcpToolkitProvisioner {
         );
       }
 
-      const desiredConnection = this.createDesiredConnection(probe, existingManaged[0]);
+      const desiredConnection = this.createDesiredConnection(probe, existingManaged[0], auth.token);
 
       try {
         await this.verifyToolServerConnection(desiredConnection);
@@ -211,7 +225,7 @@ export class OpenWebUIMcpToolkitProvisioner {
       );
       const nextConnections = [...remaining, desiredConnection];
       const shouldPersist =
-        existingManaged.length !== 1 || !this.matchesManagedConnection(existingManaged[0], probe.gatewayUrl);
+        existingManaged.length !== 1 || !this.matchesManagedConnection(existingManaged[0], probe.gatewayUrl, auth.token);
 
       if (shouldPersist) {
         await this.persistToolServerConnections(nextConnections);
@@ -351,14 +365,21 @@ export class OpenWebUIMcpToolkitProvisioner {
     return this.matchesGatewayTarget(connection.url, gatewayUrl);
   }
 
-  private matchesManagedConnection(connection: ToolServerConnection, gatewayUrl: string): boolean {
+  private matchesManagedConnection(
+    connection: ToolServerConnection,
+    gatewayUrl: string,
+    token: string | undefined,
+  ): boolean {
     if (!this.isManagedConnection(connection, gatewayUrl)) {
       return false;
     }
     if (!this.matchesGatewayTarget(connection.url, gatewayUrl)) {
       return false;
     }
-    if ((connection.auth_type ?? 'none') !== 'none') {
+    if ((connection.auth_type ?? 'none') !== (token ? 'bearer' : 'none')) {
+      return false;
+    }
+    if (token && connection.key !== token) {
       return false;
     }
     const cfg = connection.config ?? {};
@@ -374,6 +395,7 @@ export class OpenWebUIMcpToolkitProvisioner {
   private createDesiredConnection(
     probe: DockerMcpToolkitProbeResult,
     existing: ToolServerConnection | undefined,
+    token: string | undefined,
   ): ToolServerConnection {
     const existingConfig = existing?.config && typeof existing.config === 'object' ? existing.config : {};
     const accessGrants = this.resolveManagedAccessGrants(existingConfig['access_grants']);
@@ -385,9 +407,9 @@ export class OpenWebUIMcpToolkitProvisioner {
       type: 'mcp',
       url: probe.gatewayUrl,
       path: DOCKER_MCP_TOOLKIT_GATEWAY_PATH,
-      auth_type: 'none',
+      auth_type: token ? 'bearer' : 'none',
       headers: {},
-      key: null,
+      key: token ?? null,
       config: {
         ...existingConfig,
         enable: true,

@@ -14,6 +14,7 @@ import { alpha } from '@mui/material/styles';
 
 import { PROVISIONER_LABELS } from '../constants';
 import type { ContainerStatus, DockerMcpToolkitStatus, ServiceStatus } from '../types';
+import { DiagnosticsPanel } from './DiagnosticsPanel';
 import { isDockerMcpToolkitReady } from '../utils/mcpToolkitStatus';
 
 interface ServiceManagementCardProps {
@@ -58,11 +59,16 @@ export function ServiceManagementCard({
     (dmrStatus ? dmrStatus.functionInstalled && dmrStatus.functionEnabled : false);
   const dmrReady = !!dmrStatus && integrationConfigured && dmrStatus.dockerModelRunnerConnected;
   const dmrSetupBlocking = dmrGateMode === 'hard' && Boolean(dmrHoldOpen);
-  const dmrSetupInProgress = Boolean(dmrInitializing || dmrSetupBlocking || dmrGateMode === 'soft');
+  // Never let a background check hide a result we already have.
+  const dmrSetupInProgress =
+    !dmrReady &&
+    (dmrSetupBlocking || Boolean(dmrInitializing && (!dmrStatus || dmrGateMode === 'soft')));
+  const dmrSignInFailed = Boolean(dmrStatus?.details?.signInFailed);
+  const webUIUnreachable = Boolean(dmrStatus?.details?.webUIUnreachable);
   const mcpReady = isDockerMcpToolkitReady(mcpToolkitStatus);
   const hasMcpStatus = Boolean(mcpToolkitStatus);
   const mcpNeedsAttention = hasMcpStatus && !mcpReady;
-  const mcpSetupInProgress = Boolean(mcpToolkitInitializing);
+  const mcpSetupInProgress = Boolean(mcpToolkitInitializing) && !mcpReady;
 
   const effectivePort = status?.config?.port;
 
@@ -75,6 +81,13 @@ export function ServiceManagementCard({
   } else if (!status) {
     notificationSeverity = 'info';
     notificationMessage = 'Waiting for container status...';
+  } else if (isRunning && dmrStatus && !dmrReady && !dmrSetupInProgress) {
+    notificationSeverity = 'warning';
+    notificationMessage = webUIUnreachable
+      ? 'Container running, but the extension could not reach Open WebUI.'
+      : dmrSignInFailed
+        ? 'Container running. The extension could not sign in to Open WebUI.'
+        : 'Container running. Docker Model Runner needs attention.';
   } else if (isRunning && (dmrSetupInProgress || mcpSetupInProgress)) {
     notificationSeverity = 'info';
     notificationMessage = 'Container running. Integration setup is in progress.';
@@ -146,7 +159,11 @@ export function ServiceManagementCard({
     dmrDescription = `Integration configured via ${PROVISIONER_LABELS[activeProvisioner]} mode and connected.`;
   } else {
     const issues: string[] = [];
-    if (!integrationConfigured) {
+    if (webUIUnreachable) {
+      issues.push('Not checked: the extension could not reach Open WebUI. Run diagnostics below');
+    } else if (dmrSignInFailed) {
+      issues.push('Could not sign in to Open WebUI, so its model settings could not be checked');
+    } else if (!integrationConfigured) {
       if (activeProvisioner === 'legacy-function') {
         if (!dmrStatus.functionInstalled) {
           issues.push('Legacy function not installed');
@@ -158,13 +175,18 @@ export function ServiceManagementCard({
         issues.push('OpenAI-compatible provider not configured');
       }
     }
-    if (!dmrStatus.dockerModelRunnerConnected) {
+    if (!webUIUnreachable && !dmrStatus.dockerModelRunnerConnected) {
       issues.push('Not connected to Docker Model Runner');
+    } else if (dmrSignInFailed) {
+      issues.push('Docker Model Runner itself is reachable');
     }
 
-    dmrStatusLabel = 'Needs Attention';
-    dmrChipColor = !integrationConfigured ? 'error' : 'warning';
+    dmrStatusLabel = webUIUnreachable ? 'Unknown' : 'Needs Attention';
+    dmrChipColor = !integrationConfigured && !webUIUnreachable ? 'error' : 'warning';
     dmrDescription = issues.length > 0 ? `${issues.join('. ')}.` : 'Integration needs attention.';
+    if (dmrInitializing) {
+      dmrDescription += ' Rechecking...';
+    }
   }
 
   let mcpStatusLabel = 'Not Checked';
@@ -407,6 +429,12 @@ export function ServiceManagementCard({
             )}
           </Stack>
         </Box>
+        {status && isRunning && (
+          <DiagnosticsPanel
+            config={status.config}
+            shownStatus={{ dmrStatus, dmrGateMode, dmrInitializing, mcpToolkitStatus }}
+          />
+        )}
       </CardContent>
     </Card>
   );
